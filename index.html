@@ -53,7 +53,7 @@
       <span class="up" id="fresco"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v5h-5"/></svg><span id="frescoTxt">—</span></span>
       <span class="cat" id="cat">Partidas</span>
     </div>
-    <div id="corpo"></div>
+    <div id="corpo"><div class="vazio">A carregar os voos…</div></div>
     <div class="lg"><i style="background:#38C172"></i>No horário <i style="background:#F2C94C"></i>Última chamada <i style="background:#F5A623"></i>Atrasado <i style="background:#E5484D"></i>Cancelado</div>
   </div>
   <div id="desac" hidden>
@@ -75,21 +75,40 @@ const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;',
 function escala(){const s=Math.min(innerWidth/1920,innerHeight/1080);document.getElementById('stage').style.transform='translate(-50%,-50%) scale('+s+')';}
 addEventListener('resize',escala);escala();
 
-function relogio(){const d=new Date();document.getElementById('relogio').textContent=String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');}
+function horaSP(){ try{ return new Intl.DateTimeFormat('en-GB',{timeZone:'America/Sao_Paulo',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date()); }catch(e){ const d=new Date(); return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0'); } }
+function relogio(){document.getElementById('relogio').textContent=horaSP();}
 relogio();setInterval(relogio,10000);
 
 let ultima=0;
+const SUPA='https://wdfirbghsefmqjtvrhrx.supabase.co';
+const PUBKEY='sb_publishable_glzbZsfYRlbm7MIZ-a9gpQ_pCws1Wla';
+let CFG={ativo:true,mostra:'ambas'};
 function fmtDur(min){ if(min<60) return min+' min'; const h=Math.floor(min/60), m=min%60; return h+'h'+(m?' '+m+' min':''); }
+function foraDoHorario(h){ if(!h||!h.ativo||!h.on||!h.off) return false; const n=horaSP(); if(!n) return false; return h.on<=h.off ? !(n>=h.on && n<h.off) : !(n>=h.on || n<h.off); }
+/* página apagada pelo dono: ativo=false, não é a natureza escolhida, ou fora do horário */
+function apagada(){ if(CFG.ativo===false) return true; if(CFG.mostra && CFG.mostra!=='ambas' && CFG.mostra!==TIPO) return true; if(foraDoHorario(CFG.horario)) return true; return false; }
+const IC_OFF='<circle cx="12" cy="12" r="9"/><path d="M12 7v5"/><path d="M12 2a10 10 0 1 0 7 3"/>';
+const IC_STALE='<path d="M12 2 1 21h22L12 2z"/><path d="M12 9v5M12 17.3v.3"/>';
 function fresco(){
-  const el=document.getElementById('fresco'),tx=document.getElementById('frescoTxt'),d=document.getElementById('desac'),dt=document.getElementById('desacTxt');
-  if(!ultima){tx.textContent='—'; if(d) d.hidden=true; return;}
+  const el=document.getElementById('fresco'),tx=document.getElementById('frescoTxt'),d=document.getElementById('desac'),dt=d.querySelector('.dt'),ds=document.getElementById('desacTxt'),sv=d.querySelector('svg');
+  if(apagada()){ d.hidden=false; dt.textContent='FORA DE SERVIÇO'; ds.textContent=CFG.mensagem||'Painel temporariamente fora de serviço'; if(sv) sv.innerHTML=IC_OFF; return; }
+  if(sv) sv.innerHTML=IC_STALE;
+  if(!ultima){tx.textContent='—'; d.hidden=true; return;}
   const min=Math.floor((Date.now()-ultima)/60000);
   tx.textContent= min<=0?'agora':'há '+fmtDur(min);
   el.classList.toggle('v15',min>=15&&min<60); el.classList.toggle('v30',min>=60);
   /* +1 hora sem atualizar: cartão vermelho ao centro */
-  const velho=qs.has('velho')||min>=60; if(d){ d.hidden=!velho; if(velho) dt.textContent='há '+fmtDur(qs.has('velho')?83:min)+' sem atualizar'; }
+  const velho=qs.has('velho')||min>=60; d.hidden=!velho; if(velho){ dt.textContent='DESACTUALIZADO'; ds.textContent='há '+fmtDur(qs.has('velho')?83:min)+' sem atualizar'; }
 }
 setInterval(fresco,15000);
+/* estado da página (ligar/desligar/horário/mensagem) vindo da nuvem, leitura pública */
+async function cfgTv(){
+  try{
+    const r=await fetch(SUPA+'/rest/v1/rpc/voos_tv_get',{method:'POST',headers:{'apikey':PUBKEY,'authorization':'Bearer '+PUBKEY,'content-type':'application/json'},body:'{}'});
+    if(r.ok){ const c=await r.json(); if(c&&typeof c==='object'){ CFG=c; if(c.titulo) document.title=c.titulo; fresco(); } }
+  }catch(e){}
+}
+cfgTv();setInterval(cfgTv,60000);
 
 function linha(v,i){
   const st=ST[v.e]||ST.prev;
@@ -109,18 +128,25 @@ function pinta(lista){
   corpo.innerHTML='<table><thead><tr><th>Hora</th><th>Cia</th><th>Voo</th><th>Destino</th><th>Portão</th><th>Previsto</th><th>Status</th><th>Observação</th></tr></thead><tbody>'+lista.map(linha).join('')+'</tbody></table>';
 }
 
+/* os voos vêm AO VIVO da nuvem: qualquer PC com o Fexxa aberto no painel do aeroporto
+   publica-os a cada leitura. O data.json fica só para o logótipo (já não tem voos de exemplo). */
+let logoPosto=false, semLigacao=0;
 async function carrega(){
+  let d=null;
   try{
-    const r=await fetch('data.json?t='+Date.now(),{cache:'no-store'});
-    if(!r.ok) throw 0;
-    const d=await r.json();
-    ultima=d.atualizado?Date.parse(d.atualizado):Date.now();
-    if(d.logo) document.getElementById('logoF').src=d.logo;
-    pinta((d[TIPO]||[]));
-  }catch(e){ /* mantém o que já está na tela */ }
+    const r=await fetch(SUPA+'/rest/v1/rpc/voos_tv_voos_get',{method:'POST',cache:'no-store',headers:{'apikey':PUBKEY,'authorization':'Bearer '+PUBKEY,'content-type':'application/json'},body:'{}'});
+    if(r.ok) d=await r.json();
+  }catch(e){}
+  if(!logoPosto){
+    try{ const r=await fetch('data.json?t='+Date.now(),{cache:'no-store'}); if(r.ok){ const j=await r.json(); if(j.logo){ document.getElementById('logoF').src=j.logo; logoPosto=true; } } }catch(e){}
+  }
+  if(d&&d.atualizado){ semLigacao=0; ultima=Date.parse(d.atualizado); pinta(d[TIPO]||[]); }
+  else if(d){ semLigacao=0; if(!ultima) document.getElementById('corpo').innerHTML='<div class="vazio">À espera do primeiro envio do Fexxa…</div>'; }
+  else if(++semLigacao>=3 && !ultima){ document.getElementById('corpo').innerHTML='<div class="vazio">Sem ligação aos voos.</div>'; }
+  /* sem ligação mas com voos já na tela: ficam, e o aviso de desatualizado aparece sozinho com o tempo */
   fresco();
 }
-carrega();setInterval(carrega,60000);
+carrega();setInterval(carrega,20000);
 
 /* pantalla completa ao tocar (TV/kiosco já abrem cheios) */
 addEventListener('click',()=>{ const el=document.documentElement; if(el.requestFullscreen) el.requestFullscreen().catch(()=>{}); });
